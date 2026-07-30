@@ -1,0 +1,183 @@
+# ==============================
+# 编译输出目录
+# ==============================
+build/
+dist/
+out/
+output/
+target/
+bin/
+obj/
+Debug/
+Release/
+RelWithDebInfo/
+MinSizeRel/
+x64/
+x86/
+.cache/
+tmp/
+temp/
+
+# ==============================
+# 通用编译中间文件和二进制文件
+# ==============================
+*.o
+*.obj
+*.lo
+*.slo
+*.d
+*.dep
+
+*.a
+*.la
+*.lib
+
+*.so
+*.so.*
+*.dylib
+*.dll
+
+*.exe
+*.out
+*.app
+
+*.class
+*.jar
+*.war
+*.ear
+
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.ipch
+*.tlog
+*.lastbuildstate
+
+# ==============================
+# CMake
+# ==============================
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+install_manifest.txt
+Testing/
+_deps/
+
+# ==============================
+# GNU Autotools
+# ==============================
+autom4te.cache/
+aclocal.m4
+config.log
+config.status
+libtool
+stamp-h1
+
+# ==============================
+# Java / Gradle / Maven
+# ==============================
+.gradle/
+.mvn/timing.properties
+dependency-reduced-pom.xml
+pom.xml.releaseBackup
+release.properties
+
+# ==============================
+# Node.js / 前端构建
+# ==============================
+node_modules/
+.npm/
+.yarn/cache/
+.pnpm-store/
+.next/
+.nuxt/
+.svelte-kit/
+.parcel-cache/
+.vite/
+coverage/
+
+# ==============================
+# Python
+# ==============================
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+htmlcov/
+*.egg-info/
+.venv/
+venv/
+
+# ==============================
+# Go
+# ==============================
+*.test
+coverage.out
+go.work.sum
+
+# ==============================
+# Rust
+# ==============================
+target/
+
+# ==============================
+# .NET / Visual Studio
+# ==============================
+.vs/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+packages/
+TestResults/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# ==============================
+# Xcode
+# ==============================
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+
+# ==============================
+# 日志、临时文件和崩溃信息
+# ==============================
+*.log
+*.tmp
+*.temp
+*.bak
+*.old
+*.orig
+*.stackdump
+*.pid
+*.pid.lock
+core
+core.*
+
+# ==============================
+# 编辑器和操作系统文件
+# ==============================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# wav file
+*.wav
