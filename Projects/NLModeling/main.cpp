@@ -7,4 +7,5 @@
 int main()
 {
 	NLMOptimizer opt;
+	opt.Optimize(10);
 }

@@ -1,8 +1,12 @@
 #pragma once
 
 #include "OptInterface.h"
+#include "NLModel.h"
+#include "wavfile.h"
 #include "torch/torch.h"
 #include "TensorFloat.h"
+
+#include <iostream>
 
 class NLMDDspParams :public DDspParams<TensorFloat>
 {
@@ -21,6 +25,7 @@ public:
 	void SetParamsMark(int mode)override {};
 	void ParamsToOptSpace(std::vector<Sample>& optvec) override
 	{
+		optvec.resize(params.GetNumParams());
 		int idx = 0.0;
 		for (int i = 0; i < NLMLayers; ++i)
 		{
@@ -121,14 +126,14 @@ public:
 		wr.ReadBlock(tmpl.data(), tmpr.data(), numSamples);
 		for (int i = 0; i < numSamples; ++i)
 		{
-			inputBuf[i] = tmpl[i];//Ö»Òª×óÉùµÀ
+			inputBuf[i] = tmpl[i];//åªè¦å·¦å£°é“
 		}
 		wr.Close();
 		wr.OpenWAV(root + "target.wav");
 		wr.ReadBlock(tmpl.data(), tmpr.data(), numSamples);
 		for (int i = 0; i < numSamples; ++i)
 		{
-			targetBuf[i] = tmpl[i];//Ö»Òª×óÉùµÀ
+			targetBuf[i] = tmpl[i];//åªè¦å·¦å£°é“
 		}
 		wr.Close();
 
@@ -137,6 +142,10 @@ public:
 	void Reset() override
 	{
 		proc.Init();
+	}
+	void SetTrainingWindow(int samples)
+	{
+		numSamples = std::min(numSamples, samples);
 	}
 	TensorFloat ComputeLoss(const DDspParams<TensorFloat>& params) override
 	{
@@ -151,7 +160,7 @@ public:
 			TensorFloat in = inputBuf[i];
 			TensorFloat tg = targetBuf[i];
 			TensorFloat out = proc.ProcessSample(in, p2);
-			loss += torch::square(tg - out);
+			loss = loss + torch::square(tg - out);
 		}
 		return loss;
 	}
@@ -161,6 +170,43 @@ class NLMOptimizer
 {
 private:
 	NLMDDspEngine ddsp;
+	NLMDDspParams params;
+	std::vector<TensorFloat> optvec;
 public:
+	void Optimize(int numIterations)
+	{
+		params.Init();
+		ddsp.Init();
+		ddsp.SetTrainingWindow(4096);
+		params.ParamsToOptSpace(optvec);
 
+		std::vector<torch::Tensor> adamParams;
+		adamParams.reserve(optvec.size());
+		for (auto& value : optvec)
+		{
+			torch::Tensor leaf = value.detach().clone();
+			leaf.set_requires_grad(true);
+			value = leaf;
+			adamParams.push_back(leaf);
+		}
+
+		torch::optim::Adam optimizer(
+			adamParams,
+			torch::optim::AdamOptions(1.0e-3));
+
+		for (int iteration = 0; iteration < numIterations; ++iteration)
+		{
+			optimizer.zero_grad();
+			params.OptSpaceToParams(optvec);
+
+			TensorFloat loss = ddsp.ComputeLoss(params);
+			std::cout
+				<< "iteration " << iteration + 1
+				<< ", loss = " << loss.Value()
+				<< std::endl;
+
+			loss.backward();
+			optimizer.step();
+		}
+	}
 };

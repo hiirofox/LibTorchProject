@@ -21,7 +21,13 @@ public:
     {
     }
 
-    // ²»Òª explicit£¬ÔÊĞíTorchÔËËã½á¹û×Ô¶¯×ª»ØÀ´
+    TensorFloat(int value)
+        : torch::Tensor(
+            torch::tensor(static_cast<float>(value)))
+    {
+    }
+
+    // ä¸è¦ explicitï¼Œå…è®¸Torchè¿ç®—ç»“æœè‡ªåŠ¨è½¬å›æ¥
     TensorFloat(torch::Tensor value)
         : torch::Tensor(std::move(value))
     {
@@ -57,7 +63,12 @@ public:
         return operator=(static_cast<float>(value));
     }
 
-    // Ã÷È·±íÊ¾Àë¿ªÌİ¶ÈÍ¼£¬Ö»ÓÃÓÚ¶ÁÈ¡½á¹û/µ÷ÊÔ
+    TensorFloat& operator=(int value)
+    {
+        return operator=(static_cast<float>(value));
+    }
+
+    // æ˜ç¡®è¡¨ç¤ºç¦»å¼€æ¢¯åº¦å›¾ï¼Œåªç”¨äºè¯»å–ç»“æœ/è°ƒè¯•
     float Value() const
     {
         return item<float>();
