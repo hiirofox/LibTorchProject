@@ -17,6 +17,7 @@
     <ClInclude Include="..\NLModel.h" />
     <ClInclude Include="..\NLModelOpt.h" />
     <ClInclude Include="..\OptInterface.h" />
+    <ClInclude Include="..\TensorFloat.h" />
     <ClInclude Include="..\wavfile.h" />
   </ItemGroup>
   <PropertyGroup Label="Globals">

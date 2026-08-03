@@ -2,9 +2,9 @@
 
 #include "wavfile.h"
 #include "NLModel.h"
+#include "NLModelOpt.h"
 
 int main()
 {
-	NLModelProcessor<float> nlmp;
-	NLModelProcessor<torch::Tensor> nlmptensor;
+	NLMOptimizer opt;
 }

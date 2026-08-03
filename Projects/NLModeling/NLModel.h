@@ -23,6 +23,12 @@ struct NLModelCellParams
 	//gain params
 	Sample gdry, gnlin, gnlout;
 
+	static int GetNumParams()
+	{
+		const int numParams = FilterStages * 2 + 1 + 5 + 3;
+		return numParams;
+	}
+
 	void Init()//Direct Output
 	{
 		for (auto& v : k)v = 0;
@@ -85,6 +91,10 @@ struct NLModelParams
 	{
 		for (auto& v : params)v.Init();
 	}
+	static int GetNumParams()
+	{
+		return NLModelCellParams<Sample>::GetNumParams() * NLMLayers;
+	}
 };
 
 template<typename Sample>
@@ -95,7 +105,7 @@ struct NLModelProcessor
 	{
 		for (auto& v : cellprocs) v.Init();
 	}
-	inline Sample ProcessSample(Sample x, const NLModelParams<Sample> p)
+	inline Sample ProcessSample(Sample x, const NLModelParams<Sample>& p)
 	{
 		for (int i = 0; i < NLMLayers; ++i)
 			x = cellprocs[i].ProcessSample(x, p.params[i]);
