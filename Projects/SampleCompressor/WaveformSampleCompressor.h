@@ -3,10 +3,10 @@
 #include <array>
 #include <math.h>
 
-constexpr static int NumNonlinearLayer = 25;
-constexpr static int WaveformSize = 256;
-constexpr static int BlockSize = 64;
-constexpr static int NumWfSynths = 8;
+constexpr static int NumNonlinearLayer = 24;
+constexpr static int WaveformSize = 64;
+constexpr static int BlockSize = 16;
+constexpr static int NumWfSynths = 4;
 
 struct Nonlinear
 {

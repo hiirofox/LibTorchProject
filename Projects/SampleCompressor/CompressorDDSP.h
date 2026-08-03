@@ -27,9 +27,81 @@ namespace compressor_ddsp
 	constexpr int64_t kBlockSize = BlockSize;
 	constexpr int64_t kEvalWindowSize = EvalWindowSize;
 	constexpr int64_t kEvalHopSize = EvalHopSize;
-	constexpr float kBasePitchHz = 130.81F * 1.0F;//130.81=C4
+	constexpr float kBasePitchHz = 130.81F * 0.5F;//130.81=C4
 	constexpr float kExpectedSampleRate = 48000.0F;
 	constexpr double kDefaultFrequencyEnvelopeCoefficient = 0.001;
+
+
+	struct NormalizedNonlinearParameters
+	{
+		torch::Tensor dc;
+		torch::Tensor g;
+		torch::Tensor a;
+		torch::Tensor b;
+		torch::Tensor c;
+	};
+
+	inline NormalizedNonlinearParameters ModFNormalizer(
+		const torch::Tensor& dc,
+		const torch::Tensor& g,
+		const torch::Tensor& a,
+		const torch::Tensor& b,
+		const torch::Tensor& c,
+		double frequency_envelope_coefficient)
+	{
+		return {
+			dc,
+			(0.001 * 0.000) *
+				torch::tanh(g),
+			(0.001 * frequency_envelope_coefficient) *
+				torch::tanh(a),
+			b,
+			c
+		};
+	}
+
+	inline NormalizedNonlinearParameters ModANormalizer(
+		const torch::Tensor& dc,
+		const torch::Tensor& g,
+		const torch::Tensor& a,
+		const torch::Tensor& b,
+		const torch::Tensor& c)
+	{
+		return { dc * 0.01, g * 0.00001, a * 10.0, b*100.0, c*100.0 };
+	}
+
+
+
+	enum class OptimizerKind
+	{
+		Adam,
+		LBFGS
+	};
+
+	struct OptimizationOptions
+	{
+		int iterations = 500;
+		OptimizerKind optimizer = OptimizerKind::Adam;
+		bool use_last_best_parameters = false;
+
+		double frequency_envelope_coefficient = 0.01;
+		double synth_learning_rate = 2.0e-2;
+		double lbfgs_learning_rate = 0.1;
+		double maximum_gradient_norm = 10.0;
+
+		bool automatic_synth_learning_rate = true;
+		int synth_lr_warmup_iterations = 100;
+		double synth_lr_reduction_factor = 0.9;
+		int synth_lr_patience = 100;
+		double synth_lr_threshold = 1.0e-6;
+		int synth_lr_cooldown = 100;
+		double minimum_synth_learning_rate = 1.0e-6;
+
+		std::string output_wav_path = "sample.wav";
+		std::string best_parameters_path =
+			"compressor_ddsp_best.txt";
+	};
+
 
 	struct LoadedMonoSample
 	{
@@ -96,7 +168,7 @@ namespace compressor_ddsp
 	public:
 		explicit CompressorDDSP(
 			double frequency_envelope_coefficient =
-				kDefaultFrequencyEnvelopeCoefficient)
+			kDefaultFrequencyEnvelopeCoefficient)
 			: frequency_envelope_coefficient_(
 				frequency_envelope_coefficient)
 		{
@@ -196,28 +268,37 @@ namespace compressor_ddsp
 			const torch::Tensor node_time =
 				torch::arange(node_count, options);
 
-			const torch::Tensor frequency_a =
-				(0.1 * frequency_envelope_coefficient_) *
-				torch::tanh(modf_a_);
-			const torch::Tensor frequency_g =
-				(0.001 * frequency_envelope_coefficient_) *
-				torch::tanh(modf_g_);
+			const NormalizedNonlinearParameters modf =
+				ModFNormalizer(
+					modf_dc_,
+					modf_g_,
+					modf_a_,
+					modf_b_,
+					modf_c_,
+					frequency_envelope_coefficient_);
+			const NormalizedNonlinearParameters moda =
+				ModANormalizer(
+					moda_dc_,
+					moda_g_,
+					moda_a_,
+					moda_b_,
+					moda_c_);
 			const torch::Tensor frequency_nodes =
 				EvaluateNonlinear(
 					node_time,
-					frequency_a,
-					modf_b_,
-					modf_c_,
-					frequency_g,
-					modf_dc_);
+					modf.a,
+					modf.b,
+					modf.c,
+					modf.g,
+					modf.dc);
 			const torch::Tensor amplitude_nodes =
 				EvaluateNonlinear(
 					node_time,
-					moda_a_,
-					moda_b_,
-					moda_c_,
-					moda_g_,
-					moda_dc_);
+					moda.a,
+					moda.b,
+					moda.c,
+					moda.g,
+					moda.dc);
 
 			// Original sample zero uses k = 1 / BlockSize, so the interpolation
 			// coordinate starts at one rather than zero.
@@ -326,6 +407,21 @@ namespace compressor_ddsp
 		torch::Tensor ReadWaveforms(
 			const torch::Tensor& phase) const
 		{
+			// Keep each synth waveform at unit energy: sum(waveform^2) = 1.
+			// This normalization remains differentiable, so gradients still
+			// flow to the raw waveform parameters.
+			constexpr double kWaveformEnergyEpsilon = 1.0e-12;
+			const torch::Tensor waveform_norm =
+				torch::sqrt(
+					torch::clamp_min(
+						torch::sum(
+							torch::square(waveforms_),
+							1,
+							true),
+						kWaveformEnergyEpsilon));
+			const torch::Tensor normalized_waveforms =
+				waveforms_ / waveform_norm;
+
 			// This reproduces ReadWaveform: wrap the phase, convert it to a
 			// 256-entry table coordinate, and linearly interpolate adjacent
 			// samples.  Index selection is discrete, while the fractional path
@@ -349,9 +445,9 @@ namespace compressor_ddsp
 				table_position - raw_index;
 
 			const torch::Tensor value0 =
-				waveforms_.gather(1, index0);
+				normalized_waveforms.gather(1, index0);
 			const torch::Tensor value1 =
-				waveforms_.gather(1, index1);
+				normalized_waveforms.gather(1, index1);
 			return value0 +
 				(value1 - value0) * fraction;
 		}
@@ -394,9 +490,10 @@ namespace compressor_ddsp
 				target_magnitude_ - synthesized_magnitude;
 
 			// Match EvalLoss::DoEval: sum((magA - magB)^2 * 0.01).
-			return torch::sum(
+			auto loss1 = torch::sum(
 				torch::square(difference)) *
 				0.01;
+			return loss1;
 		}
 
 	private:
@@ -466,36 +563,6 @@ namespace compressor_ddsp
 		torch::Tensor target_magnitude_;
 	};
 
-	enum class OptimizerKind
-	{
-		Adam,
-		LBFGS
-	};
-
-	struct OptimizationOptions
-	{
-		int iterations = 500;
-		OptimizerKind optimizer = OptimizerKind::Adam;
-		bool use_last_best_parameters = false;
-
-		double frequency_envelope_coefficient =
-			kDefaultFrequencyEnvelopeCoefficient;
-		double synth_learning_rate = 2.0e-2;
-		double lbfgs_learning_rate = 0.1;
-		double maximum_gradient_norm = 10.0;
-
-		bool automatic_synth_learning_rate = true;
-		int synth_lr_warmup_iterations = 100;
-		double synth_lr_reduction_factor = 0.9;
-		int synth_lr_patience = 100;
-		double synth_lr_threshold = 1.0e-6;
-		int synth_lr_cooldown = 100;
-		double minimum_synth_learning_rate = 1.0e-6;
-
-		std::string output_wav_path = "sample.wav";
-		std::string best_parameters_path =
-			"compressor_ddsp_best.txt";
-	};
 
 	inline void SaveBestParametersText(
 		const CompressorDDSP& model,
@@ -683,7 +750,7 @@ namespace compressor_ddsp
 		const std::string& best_parameters_path,
 		const std::string& output_directory,
 		double frequency_envelope_coefficient =
-			kDefaultFrequencyEnvelopeCoefficient)
+		kDefaultFrequencyEnvelopeCoefficient)
 	{
 		const LoadedMonoSample target =
 			LoadLeftChannel(target_wav_path);
@@ -904,7 +971,7 @@ namespace compressor_ddsp
 
 				if (options.automatic_synth_learning_rate &&
 					iteration >=
-						options.synth_lr_warmup_iterations)
+					options.synth_lr_warmup_iterations)
 				{
 					synth_scheduler.step(
 						static_cast<float>(loss_value));
@@ -912,9 +979,9 @@ namespace compressor_ddsp
 					const double updated_learning_rate =
 						static_cast<torch::optim::AdamOptions&>(
 							synth_optimizer
-								.param_groups()
-								.front()
-								.options())
+							.param_groups()
+							.front()
+							.options())
 						.lr();
 					if (updated_learning_rate !=
 						current_synth_learning_rate)

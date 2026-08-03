@@ -10,4 +10,20 @@
       <Extensions>h;hpp;hxx;inl</Extensions>
     </Filter>
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\main.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\CompressorDDSP.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\WaveformSampleCompressor.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\wavfile.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+  </ItemGroup>
 </Project>
