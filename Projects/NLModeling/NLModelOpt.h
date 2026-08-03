@@ -6,7 +6,19 @@
 #include "torch/torch.h"
 #include "TensorFloat.h"
 
+#include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
+
+namespace NLModeling
+{
+	inline const std::string root =
+		"D:/Projects/c++/TestLibTorch/Projects/NLModeling/tests/";
+	inline const std::string bestParamsFile = "best_params.txt";
+	inline const std::string bestWavFile = "best_output.wav";
+}
 
 class NLMDDspParams :public DDspParams<TensorFloat>
 {
@@ -17,6 +29,29 @@ public:
 	const NLModelParams<Sample>& GetParamsInstance() const
 	{
 		return params;
+	}
+	NLModelParams<float> GetFloatParamsInstance() const
+	{
+		NLModelParams<float> result;
+		for (int i = 0; i < NLMLayers; ++i)
+		{
+			const auto& source = params.params[i];
+			auto& target = result.params[i];
+			for (int j = 0; j < FilterStages; ++j)
+				target.k[j] = source.k[j].Value();
+			for (int j = 0; j < FilterStages; ++j)
+				target.gf[j] = source.gf[j].Value();
+			target.gfx = source.gfx.Value();
+			target.a1 = source.a1.Value();
+			target.a2 = source.a2.Value();
+			target.a3 = source.a3.Value();
+			target.b1 = source.b1.Value();
+			target.b2 = source.b2.Value();
+			target.gdry = source.gdry.Value();
+			target.gnlin = source.gnlin.Value();
+			target.gnlout = source.gnlout.Value();
+		}
+		return result;
 	}
 	void Init() override
 	{
@@ -104,20 +139,23 @@ public:
 	}
 };
 
-class NLMDDspEngine :public DDspEngine<TensorFloat>
+template<typename Sample>
+class NLMDDspEngine :public DDspEngine<Sample>
 {
 private:
 	std::vector<float> inputBuf;
 	std::vector<float> targetBuf;
 	std::vector<float> tmpl, tmpr;
-	NLModelProcessor<TensorFloat> proc;
-	int numSamples = 0;
+	NLModelProcessor<Sample> proc;
+	int numSamples = 0, start = 0;
+	float sampleRate = 48000.0f;
 public:
 	void Init() override
 	{
-		std::string root = "D:/Projects/c++/TestLibTorch/Projects/NLModeling/tests/";
+		std::string root = NLModeling::root;
 		WavReader wr;
 		wr.OpenWAV(root + "input.wav");
+		sampleRate = static_cast<float>(wr.GetSampleRate());
 		numSamples = wr.GetNumSamples();
 		inputBuf.resize(numSamples, 0);
 		targetBuf.resize(numSamples, 0);
@@ -143,44 +181,146 @@ public:
 	{
 		proc.Init();
 	}
-	void SetTrainingWindow(int samples)
+	void SetTrainingWindow(int samples, int start)
 	{
 		numSamples = std::min(numSamples, samples);
+		this->start = start;
 	}
-	TensorFloat ComputeLoss(const DDspParams<TensorFloat>& params) override
+	void RenderWav(
+		const NLModelParams<float>& params,
+		const std::string& path) const
+	{
+		NLModelProcessor<float> renderer;
+		renderer.Init();
+
+		std::vector<float> output(inputBuf.size());
+		for (size_t i = 0; i < inputBuf.size(); ++i)
+			output[i] = renderer.ProcessSample(inputBuf[i], params);
+
+		WavWriter writer;
+		writer.CreateWAV(path, sampleRate);
+		writer.WriteBlock(
+			output.data(),
+			output.data(),
+			static_cast<int>(output.size()));
+		writer.Close();
+	}
+	Sample ComputeLoss(const DDspParams<Sample>& params) override
 	{
 		const NLMDDspParams& p = static_cast<const NLMDDspParams&>(params);
-		const NLModelParams<TensorFloat>& p2 = p.GetParamsInstance();
+		const NLModelParams<Sample>& p2 = p.GetParamsInstance();
 
 		Reset();
 
-		TensorFloat loss = 0.0;
+		Sample loss = 0.0;
 		for (int i = 0; i < numSamples; ++i)
 		{
-			TensorFloat in = inputBuf[i];
-			TensorFloat tg = targetBuf[i];
-			TensorFloat out = proc.ProcessSample(in, p2);
+			int idx = i + start;
+			Sample in = inputBuf[idx];
+			Sample tg = targetBuf[idx];
+			Sample out = proc.ProcessSample(in, p2);
 			loss = loss + torch::square(tg - out);
 		}
-		return loss;
+		return loss / numSamples * 100000.0;
 	}
 };
 
 class NLMOptimizer
 {
 private:
-	NLMDDspEngine ddsp;
+	NLMDDspEngine<TensorFloat> ddsp;
 	NLMDDspParams params;
 	std::vector<TensorFloat> optvec;
+	float bestLoss = std::numeric_limits<float>::infinity();
 public:
-	void Optimize(int numIterations)
+	void ContinueTrain()
 	{
-		params.Init();
+		const std::string path =
+			NLModeling::root + NLModeling::bestParamsFile;
+		std::ifstream file(path);
+		if (!file.is_open())
+			throw std::runtime_error(
+				"Could not open saved parameters: " + path);
+
+		std::string format;
+		int numParams = 0;
+		file >> format >> bestLoss >> numParams;
+		if (format != "NLM_PARAMS_V1" ||
+			numParams != NLModelParams<TensorFloat>::GetNumParams())
+		{
+			throw std::runtime_error(
+				"Invalid saved parameter file: " + path);
+		}
+
+		std::vector<TensorFloat> savedParams(numParams);
+		for (auto& value : savedParams)
+		{
+			float scalar = 0.0f;
+			if (!(file >> scalar))
+				throw std::runtime_error(
+					"Incomplete saved parameter file: " + path);
+			value = scalar;
+		}
+
+		params.SetParams(savedParams);
+		std::cout
+			<< "continued from " << path
+			<< ", best loss = " << bestLoss
+			<< std::endl;
+	}
+	void SaveWavAndParams(NLMDDspParams& params, float loss)
+	{
+		const std::string paramsPath =
+			NLModeling::root + NLModeling::bestParamsFile;
+		std::vector<TensorFloat> physicalParams;
+		params.GetParams(physicalParams);
+
+		std::ofstream file(paramsPath, std::ios::trunc);
+		if (!file.is_open())
+			throw std::runtime_error(
+				"Could not save parameters: " + paramsPath);
+
+		file
+			<< "NLM_PARAMS_V1\n"
+			<< std::setprecision(
+				std::numeric_limits<float>::max_digits10)
+			<< loss << '\n'
+			<< physicalParams.size() << '\n';
+		for (const auto& value : physicalParams)
+			file << value.Value() << '\n';
+		file.close();
+
+		const std::string wavPath =
+			NLModeling::root + NLModeling::bestWavFile;
+		ddsp.RenderWav(params.GetFloatParamsInstance(), wavPath);
+
+		std::cout
+			<< "saved best parameters and wav, loss = "
+			<< loss << std::endl;
+	}
+
+
+	std::vector<torch::Tensor> adamParams;
+	int numIterations = 0;
+	void Optimize(int numIterations, bool continueTraining)
+	{
+		this->numIterations = numIterations;
+
+		torch::set_num_threads(16);
+
 		ddsp.Init();
-		ddsp.SetTrainingWindow(4096);
+		ddsp.SetTrainingWindow(1024, 1000);
+		if (continueTraining)
+		{
+			ContinueTrain();
+		}
+		else
+		{
+			params.Init();
+			bestLoss = std::numeric_limits<float>::infinity();
+		}
 		params.ParamsToOptSpace(optvec);
 
-		std::vector<torch::Tensor> adamParams;
 		adamParams.reserve(optvec.size());
 		for (auto& value : optvec)
 		{
@@ -192,7 +332,7 @@ public:
 
 		torch::optim::Adam optimizer(
 			adamParams,
-			torch::optim::AdamOptions(1.0e-3));
+			torch::optim::AdamOptions(0.005));
 
 		for (int iteration = 0; iteration < numIterations; ++iteration)
 		{
@@ -200,13 +340,27 @@ public:
 			params.OptSpaceToParams(optvec);
 
 			TensorFloat loss = ddsp.ComputeLoss(params);
+			const float lossValue = loss.Value();
 			std::cout
 				<< "iteration " << iteration + 1
-				<< ", loss = " << loss.Value()
+				<< ", loss = " << lossValue
 				<< std::endl;
+
+			if (lossValue < bestLoss)
+			{
+				bestLoss = lossValue;
+				SaveWavAndParams(params, bestLoss);
+			}
 
 			loss.backward();
 			optimizer.step();
 		}
 	}
+
+};
+
+
+class NLM_CMAES_Optimizer
+{
+
 };

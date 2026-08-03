@@ -11,9 +11,11 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\eigen_cmaes.cpp" />
     <ClCompile Include="..\main.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\eigen_cmaes.hpp" />
     <ClInclude Include="..\NLModel.h" />
     <ClInclude Include="..\NLModelOpt.h" />
     <ClInclude Include="..\OptInterface.h" />
