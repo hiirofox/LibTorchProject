@@ -5,12 +5,20 @@
 #include "wavfile.h"
 #include "torch/torch.h"
 #include "TensorFloat.h"
+#include "eigen_cmaes.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
+#include <thread>
+#include <type_traits>
 
 namespace NLModeling
 {
@@ -20,11 +28,19 @@ namespace NLModeling
 	inline const std::string bestWavFile = "best_output.wav";
 }
 
-class NLMDDspParams :public DDspParams<TensorFloat>
+template<typename Sample>
+class NLMDDspParamsT :public DDspParams<Sample>
 {
 private:
-	using Sample = TensorFloat;
-	NLModelParams<TensorFloat> params;
+	NLModelParams<Sample> params;
+
+	static float ToFloat(const Sample& value)
+	{
+		if constexpr (std::is_same_v<Sample, TensorFloat>)
+			return value.Value();
+		else
+			return static_cast<float>(value);
+	}
 public:
 	const NLModelParams<Sample>& GetParamsInstance() const
 	{
@@ -38,18 +54,18 @@ public:
 			const auto& source = params.params[i];
 			auto& target = result.params[i];
 			for (int j = 0; j < FilterStages; ++j)
-				target.k[j] = source.k[j].Value();
+				target.k[j] = ToFloat(source.k[j]);
 			for (int j = 0; j < FilterStages; ++j)
-				target.gf[j] = source.gf[j].Value();
-			target.gfx = source.gfx.Value();
-			target.a1 = source.a1.Value();
-			target.a2 = source.a2.Value();
-			target.a3 = source.a3.Value();
-			target.b1 = source.b1.Value();
-			target.b2 = source.b2.Value();
-			target.gdry = source.gdry.Value();
-			target.gnlin = source.gnlin.Value();
-			target.gnlout = source.gnlout.Value();
+				target.gf[j] = ToFloat(source.gf[j]);
+			target.gfx = ToFloat(source.gfx);
+			target.a1 = ToFloat(source.a1);
+			target.a2 = ToFloat(source.a2);
+			target.a3 = ToFloat(source.a3);
+			target.b1 = ToFloat(source.b1);
+			target.b2 = ToFloat(source.b2);
+			target.gdry = ToFloat(source.gdry);
+			target.gnlin = ToFloat(source.gnlin);
+			target.gnlout = ToFloat(source.gnlout);
 		}
 		return result;
 	}
@@ -139,6 +155,8 @@ public:
 	}
 };
 
+using NLMDDspParams = NLMDDspParamsT<TensorFloat>;
+
 template<typename Sample>
 class NLMDDspEngine :public DDspEngine<Sample>
 {
@@ -207,7 +225,8 @@ public:
 	}
 	Sample ComputeLoss(const DDspParams<Sample>& params) override
 	{
-		const NLMDDspParams& p = static_cast<const NLMDDspParams&>(params);
+		const NLMDDspParamsT<Sample>& p =
+			static_cast<const NLMDDspParamsT<Sample>&>(params);
 		const NLModelParams<Sample>& p2 = p.GetParamsInstance();
 
 		Reset();
@@ -219,9 +238,10 @@ public:
 			Sample in = inputBuf[idx];
 			Sample tg = targetBuf[idx];
 			Sample out = proc.ProcessSample(in, p2);
-			loss = loss + torch::square(tg - out);
+			Sample difference = tg - out;
+			loss = loss + difference * difference;
 		}
-		return loss / numSamples * 100000.0;
+		return loss / numSamples;
 	}
 };
 
@@ -359,8 +379,187 @@ public:
 
 };
 
-
 class NLM_CMAES_Optimizer
 {
+private:
+	static constexpr std::size_t NumThreads = 16;
+	static constexpr std::size_t NumLossComputeInstance = 500;
+	static constexpr std::size_t NumBestInstances = 300;
+	static constexpr std::size_t NumScoreboard = 10;
+	static constexpr std::size_t NumModelParams =
+		NLMLayers * (FilterStages * 2 + 1 + 5 + 3);
+	//static constexpr int TrainingWindow = 1024;
+	//static constexpr int TrainingStart = 1000;
 
+	using CMAES = eigen_cmaes::CMAES;
+	using Param = CMAES::Param;
+	using Population = CMAES::Population;
+	using LossArray = CMAES::LossArray;
+	using Scoreboard = CMAES::Scoreboard;
+	using ScoreboardEntry = CMAES::ScoreboardEntry;
+
+	static_assert(CMAES::NumParams == NumModelParams);
+	static_assert(CMAES::NumInstances == NumLossComputeInstance);
+
+	CMAES cmaes;
+	std::array<NLMDDspEngine<float>, NumThreads> ddspEngines;
+	Scoreboard persistedScoreboard;
+
+public:
+	void SetSigmaDamping(float damping)
+	{
+		cmaes.SetSigmaDamping(damping);
+	}
+
+	void Optimize(int numIterations)
+	{
+		ddspEngines[0].Init();
+		//ddspEngines[0].SetTrainingWindow(TrainingWindow, TrainingStart);
+		for (std::size_t i = 1; i < NumThreads; ++i)
+			ddspEngines[i] = ddspEngines[0];
+		std::filesystem::create_directories(OutputDirectory());
+
+		cmaes.SetNumParams(NumModelParams);
+		cmaes.SetNumInstance(NumLossComputeInstance);
+		cmaes.SetNumLastBestRetain(NumBestInstances);
+		cmaes.SetNumScoreboard(NumScoreboard);
+		cmaes.SetSigmaDamping(50.0);
+		cmaes.SetValueScale(-10.0f, 10.0f);
+
+		for (int iteration = 0; iteration < numIterations; ++iteration)
+		{
+			const Population& population = cmaes.GetTrainParams();
+			LossArray losses{};
+			EvaluatePopulation(population, losses);
+
+			cmaes.InputTrainLoss(losses);
+			PersistScoreboardChanges(cmaes.GetScoreboardsParam());
+
+			const auto& scoreboard = cmaes.GetScoreboardsParam();
+			std::cout
+				<< "cma iteration " << iteration + 1
+				<< ", best loss = " << std::get<0>(scoreboard.front())
+				<< ", sigma = " << cmaes.GetSigma()
+				<< std::endl;
+
+			cmaes.Next();
+		}
+	}
+
+private:
+	void EvaluatePopulation(
+		const Population& population,
+		LossArray& losses)
+	{
+		std::atomic<std::size_t> nextInstance{ 0 };
+		std::vector<std::thread> workers;
+		workers.reserve(NumThreads);
+
+		for (std::size_t threadIndex = 0;
+			threadIndex < NumThreads;
+			++threadIndex)
+		{
+			workers.emplace_back([&, threadIndex]()
+				{
+					NLMDDspParamsT<float> params;
+					std::vector<float> optParams(NumModelParams);
+					for (;;)
+					{
+						const std::size_t instance =
+							nextInstance.fetch_add(1, std::memory_order_relaxed);
+						if (instance >= NumLossComputeInstance)
+							break;
+						std::copy(
+							population[instance].begin(),
+							population[instance].end(),
+							optParams.begin());
+						params.OptSpaceToParams(optParams);
+						losses[instance] =
+							ddspEngines[threadIndex].ComputeLoss(params);
+					}
+				});
+		}
+
+		for (auto& worker : workers)
+			worker.join();
+	}
+
+	static NLModelParams<float> DecodeParams(const Param& optParams)
+	{
+		NLMDDspParamsT<float> params;
+		std::vector<float> values(optParams.begin(), optParams.end());
+		params.OptSpaceToParams(values);
+		return params.GetParamsInstance();
+	}
+
+	static std::array<float, NumModelParams> FlattenPhysicalParams(
+		const NLModelParams<float>& params)
+	{
+		std::array<float, NumModelParams> values{};
+		std::size_t index = 0;
+		for (int layer = 0; layer < NLMLayers; ++layer)
+		{
+			const auto& p = params.params[layer];
+			for (int stage = 0; stage < FilterStages; ++stage)
+				values[index++] = p.k[stage];
+			for (int stage = 0; stage < FilterStages; ++stage)
+				values[index++] = p.gf[stage];
+			values[index++] = p.gfx;
+			values[index++] = p.a1;
+			values[index++] = p.a2;
+			values[index++] = p.a3;
+			values[index++] = p.b1;
+			values[index++] = p.b2;
+			values[index++] = p.gdry;
+			values[index++] = p.gnlin;
+			values[index++] = p.gnlout;
+		}
+		return values;
+	}
+
+	void PersistScoreboardChanges(const Scoreboard& scoreboard)
+	{
+		for (std::size_t rank = 0; rank < scoreboard.size(); ++rank)
+		{
+			if (rank >= persistedScoreboard.size() ||
+				persistedScoreboard[rank] != scoreboard[rank])
+			{
+				SaveRank(rank, scoreboard[rank]);
+			}
+		}
+		persistedScoreboard = scoreboard;
+	}
+
+	void SaveRank(
+		std::size_t rank,
+		const ScoreboardEntry& entry) const
+	{
+		const float loss = std::get<0>(entry);
+		const NLModelParams<float> params =
+			DecodeParams(std::get<1>(entry));
+
+		std::ostringstream name;
+		name << "best" << std::setw(2) << std::setfill('0') << rank;
+		const std::string basePath =
+			OutputDirectory() + "/" + name.str();
+
+		const auto physicalParams = FlattenPhysicalParams(params);
+		std::ofstream file(basePath + ".txt", std::ios::trunc);
+		file
+			<< "NLM_CMAES_PARAMS_V1\n"
+			<< std::setprecision(
+				std::numeric_limits<float>::max_digits10)
+			<< loss << '\n'
+			<< physicalParams.size() << '\n';
+		for (const float value : physicalParams)
+			file << value << '\n';
+		file.close();
+
+		ddspEngines[0].RenderWav(params, basePath + ".wav");
+	}
+
+	static std::string OutputDirectory()
+	{
+		return NLModeling::root + "cmaout";
+	}
 };

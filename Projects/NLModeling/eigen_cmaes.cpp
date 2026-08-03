@@ -44,7 +44,7 @@ void CMAES::SetNumParams(const std::size_t num_params) {
     EnsureConfigurationMutable();
     if (num_params != NumParams) {
         throw std::invalid_argument(
-            "SetNumParams must be 64 because the public interface uses fixed std::array sizes.");
+            "SetNumParams must be 68 because the public interface uses fixed std::array sizes.");
     }
 }
 
@@ -82,6 +82,15 @@ void CMAES::SetNumScoreboard(const std::size_t num_scoreboards) {
         throw std::invalid_argument("SetNumScoreboard must be greater than zero.");
     }
     num_scoreboards_ = num_scoreboards;
+}
+
+void CMAES::SetSigmaDamping(const float damping) {
+    EnsureConfigurationMutable();
+    if (!std::isfinite(damping) || damping <= 0.0F) {
+        throw std::invalid_argument(
+            "SetSigmaDamping requires a finite value greater than zero.");
+    }
+    sigma_damping_scale_ = damping;
 }
 
 void CMAES::SetSeed(const std::uint32_t seed) {
@@ -128,7 +137,8 @@ void CMAES::Next() {
             "Next requires InputTrainLoss() for the current population.");
     }
 
-    const std::size_t finite_loss_count = static_cast<std::size_t>(std::count_if(
+    const std::size_t finite_loss_count = retained_elites_.size() +
+        static_cast<std::size_t>(std::count_if(
         train_losses_.begin(), train_losses_.end(),
         [](const float loss) { return std::isfinite(loss); }));
     if (finite_loss_count < num_last_best_retain_) {
@@ -136,21 +146,22 @@ void CMAES::Next() {
             "Not enough finite losses to select NumLastBestRetain elite samples.");
     }
 
-    std::vector<std::size_t> indices(NumInstances);
-    std::iota(indices.begin(), indices.end(), std::size_t{0});
-
-    const auto compare_loss = [this](const std::size_t lhs, const std::size_t rhs) {
-        if (train_losses_[lhs] == train_losses_[rhs]) {
-            return lhs < rhs;
+    Scoreboard candidates = retained_elites_;
+    candidates.reserve(retained_elites_.size() + NumInstances);
+    for (std::size_t i = 0; i < NumInstances; ++i) {
+        if (std::isfinite(train_losses_[i])) {
+            candidates.emplace_back(train_losses_[i], train_params_[i]);
         }
-        return train_losses_[lhs] < train_losses_[rhs];
-    };
+    }
 
     std::partial_sort(
-        indices.begin(),
-        indices.begin() + static_cast<std::ptrdiff_t>(num_last_best_retain_),
-        indices.end(),
-        compare_loss);
+        candidates.begin(),
+        candidates.begin() + static_cast<std::ptrdiff_t>(num_last_best_retain_),
+        candidates.end(),
+        [](const ScoreboardEntry& lhs, const ScoreboardEntry& rhs) {
+            return std::get<0>(lhs) < std::get<0>(rhs);
+        });
+    candidates.resize(num_last_best_retain_);
 
     const Eigen::VectorXf old_mean = mean_;
     const Eigen::MatrixXf old_covariance = covariance_;
@@ -161,10 +172,18 @@ void CMAES::Next() {
         static_cast<Eigen::Index>(num_last_best_retain_));
 
     for (std::size_t rank = 0; rank < num_last_best_retain_; ++rank) {
-        selected_y.col(static_cast<Eigen::Index>(rank)) =
-            (population_matrix_.col(static_cast<Eigen::Index>(indices[rank])) - old_mean) /
-            old_sigma;
+        const Param& selected_param = std::get<1>(candidates[rank]);
+        for (std::size_t parameter = 0; parameter < NumParams; ++parameter) {
+            selected_y(
+                static_cast<Eigen::Index>(parameter),
+                static_cast<Eigen::Index>(rank)) =
+                (selected_param[parameter] -
+                    old_mean[static_cast<Eigen::Index>(parameter)]) /
+                old_sigma;
+        }
     }
+
+    retained_elites_ = candidates;
 
     const Eigen::VectorXf y_w = selected_y * weights_;
     mean_ = old_mean + old_sigma * y_w;
@@ -270,6 +289,8 @@ void CMAES::Initialize() {
 
     scoreboards_.clear();
     scoreboards_.reserve(num_scoreboards_);
+    retained_elites_.clear();
+    retained_elites_.reserve(num_last_best_retain_);
     iteration_ = 0;
     losses_ready_ = false;
     population_ready_ = false;
@@ -348,6 +369,7 @@ void CMAES::RebuildStrategyParameters() {
             0.0F,
             std::sqrt((mu_eff_ - 1.0F) / (dimension + 1.0F)) - 1.0F) +
         c_sigma_;
+    damping_sigma_ *= sigma_damping_scale_;
     expected_norm_ =
         std::sqrt(dimension) *
         (1.0F - 1.0F / (4.0F * dimension) +

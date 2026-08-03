@@ -4,7 +4,7 @@
 #include "NLModel.h"
 #include "NLModelOpt.h"
 
-int main()
+int RunAdam()
 {
 	std::cout
 		<< "continue [0]\n"
@@ -23,4 +23,26 @@ int main()
 		std::cerr << error.what() << std::endl;
 		return 1;
 	}
+	return 0;
+}
+
+int RunCMAES()
+{
+	try
+	{
+		NLM_CMAES_Optimizer optimizer;
+		optimizer.Optimize(10000);
+	}
+	catch (const std::exception& error)
+	{
+		std::cerr << error.what() << std::endl;
+		return 1;
+	}
+	return 0;
+}
+
+int main()
+{
+	//return RunAdam();
+	return RunCMAES();
 }

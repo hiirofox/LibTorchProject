@@ -14,13 +14,14 @@ namespace eigen_cmaes {
 
 class CMAES {
 public:
-    static constexpr std::size_t NumParams = 64;
+    static constexpr std::size_t NumParams = 68;
     static constexpr std::size_t NumInstances = 500;
 
     static constexpr std::size_t DefaultNumLastBestRetain = 30;
     static constexpr std::size_t DefaultNumScoreboards = 10;
     static constexpr float DefaultMinValue = -10.0F;
     static constexpr float DefaultMaxValue = 10.0F;
+    static constexpr float DefaultSigmaDamping = 1.0F;
 
     using Param = std::array<float, NumParams>;
     using Population = std::array<Param, NumInstances>;
@@ -38,6 +39,8 @@ public:
     void SetNumInstance(std::size_t num_instances);
     void SetNumLastBestRetain(std::size_t num_retain);
     void SetNumScoreboard(std::size_t num_scoreboards);
+    // 1.0 preserves the standard behavior; values above 1.0 slow sigma changes.
+    void SetSigmaDamping(float damping);
 
     // Optional reproducibility helper. Must be called before training starts.
     void SetSeed(std::uint32_t seed);
@@ -72,6 +75,7 @@ private:
 
     float min_value_ = DefaultMinValue;
     float max_value_ = DefaultMaxValue;
+    float sigma_damping_scale_ = DefaultSigmaDamping;
     std::size_t num_last_best_retain_ = DefaultNumLastBestRetain;
     std::size_t num_scoreboards_ = DefaultNumScoreboards;
 
@@ -82,6 +86,7 @@ private:
 
     Population train_params_{};
     LossArray train_losses_{};
+    Scoreboard retained_elites_{};
     Scoreboard scoreboards_{};
 
     Eigen::VectorXf mean_;
