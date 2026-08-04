@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -89,13 +90,14 @@ namespace nice_nlm_ddsp
 
 	struct TrainOptions
 	{
-		double learningRate = 0.0007;
+		double learningRate = 0.01;
 		int learningRateUpdateInterval = 10;
 		double targetBestRate = 0.25;
-		double learningRateChangeRate = 0.1;
+		double learningRateChangeRate = 0.02;
 		int basinRollbackPatience = 50;
+		int graphWorkerCount = 1;
 		std::string dataDirectory =
-			"D:/Projects/c++/TestLibTorch/Projects/NLModeling/tests/";
+			"tests/";
 	};
 
 	// The optimizer owns one [Layers, ParamsPerLayer] leaf instead of 68 scalar
@@ -453,15 +455,14 @@ namespace nice_nlm_ddsp
 				options_.targetBestRate > 1.0 ||
 				options_.learningRateChangeRate <= 0.0 ||
 				options_.learningRateChangeRate >= 1.0 ||
-				options_.basinRollbackPatience <= 0)
+				options_.basinRollbackPatience <= 0 ||
+				options_.graphWorkerCount <= 0)
 			{
 				throw std::invalid_argument("Invalid training configuration");
 			}
 
 			const unsigned int hardwareThreads =
 				std::thread::hardware_concurrency();
-			torch::set_num_threads(static_cast<int>(
-				hardwareThreads == 0 ? 1 : hardwareThreads));
 			dataset_.Load(options_.dataDirectory);
 			BatchLossEngine lossEngine(dataset_);
 			std::vector<int> allBlockIndices(
@@ -470,6 +471,25 @@ namespace nice_nlm_ddsp
 				allBlockIndices.begin(),
 				allBlockIndices.end(),
 				0);
+			const int graphWorkerCount = std::min(
+				options_.graphWorkerCount,
+				dataset_.GetBlockCount());
+			const int availableThreads = static_cast<int>(
+				hardwareThreads == 0 ? 1 : hardwareThreads);
+			const int intraOpThreads = std::max(
+				1,
+				availableThreads / graphWorkerCount);
+			torch::set_num_threads(intraOpThreads);
+
+			std::vector<std::vector<int>> lossBlockGroups(
+				static_cast<std::size_t>(graphWorkerCount));
+			for (std::size_t index = 0;
+				index < allBlockIndices.size();
+				++index)
+			{
+				lossBlockGroups[index % lossBlockGroups.size()]
+					.push_back(allBlockIndices[index]);
+			}
 
 			float bestLoss = std::numeric_limits<float>::infinity();
 			torch::Tensor optParams;
@@ -492,6 +512,7 @@ namespace nice_nlm_ddsp
 			std::cout
 				<< "full-batch tensor training: blocks="
 				<< dataset_.GetBlockCount()
+				<< ", graph workers=" << graphWorkerCount
 				<< ", intra-op threads=" << torch::get_num_threads()
 				<< ", lr=" << currentLearningRate
 				<< ", lr interval="
@@ -507,16 +528,57 @@ namespace nice_nlm_ddsp
 			{
 				optimizer.zero_grad();
 				float lossValue = 0.0f;
+				using GraphResult = std::pair<float, torch::Tensor>;
+				std::vector<std::future<GraphResult>> graphJobs;
+				graphJobs.reserve(lossBlockGroups.size());
+
+				for (std::size_t groupIndex = 0;
+					groupIndex < lossBlockGroups.size();
+					++groupIndex)
 				{
-					const BatchNlmParams physical =
-						PackedParameters::Decode(optParams);
-					const torch::Tensor loss =
-						lossEngine.ComputeLoss(
-							physical,
-							allBlockIndices);
-					lossValue = loss.item<float>();
-					loss.backward();
+					graphJobs.emplace_back(std::async(
+						std::launch::async,
+						[&lossEngine,
+						 &optParams,
+						 &lossBlockGroups,
+						 groupIndex,
+						 totalBlockCount = allBlockIndices.size()]()
+						{
+							torch::AutoGradMode enableGrad(true);
+							const auto& blockGroup =
+								lossBlockGroups[groupIndex];
+							torch::Tensor localOptParams =
+								optParams.detach().clone();
+							localOptParams.set_requires_grad(true);
+							const BatchNlmParams physical =
+								PackedParameters::Decode(localOptParams);
+							const double groupWeight =
+								static_cast<double>(blockGroup.size()) /
+								static_cast<double>(totalBlockCount);
+							const torch::Tensor weightedLoss =
+								lossEngine.ComputeLoss(
+									physical,
+									blockGroup) * groupWeight;
+							const float weightedLossValue =
+								weightedLoss.item<float>();
+							weightedLoss.backward();
+							return GraphResult{
+								weightedLossValue,
+								localOptParams.grad().detach()
+							};
+						}));
 				}
+
+				torch::Tensor accumulatedGradient =
+					torch::zeros_like(optParams);
+				for (auto& graphJob : graphJobs)
+				{
+					GraphResult result = graphJob.get();
+					lossValue += result.first;
+					accumulatedGradient.add_(result.second);
+				}
+				optParams.mutable_grad() =
+					std::move(accumulatedGradient);
 
 				std::cout
 					<< "iteration " << iteration
