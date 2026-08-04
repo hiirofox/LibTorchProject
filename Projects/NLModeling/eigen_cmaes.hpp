@@ -15,7 +15,7 @@ namespace eigen_cmaes {
 class CMAES {
 public:
     static constexpr std::size_t NumParams = 68;
-    static constexpr std::size_t NumInstances = 500;
+    static constexpr std::size_t NumInstances = 1000;
 
     static constexpr std::size_t DefaultNumLastBestRetain = 30;
     static constexpr std::size_t DefaultNumScoreboards = 10;

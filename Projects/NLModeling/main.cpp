@@ -43,6 +43,6 @@ int RunCMAES()
 
 int main()
 {
-	//return RunAdam();
-	return RunCMAES();
+	return RunAdam();
+	//return RunCMAES();
 }

@@ -26,6 +26,8 @@ namespace NLModeling
 		"D:/Projects/c++/TestLibTorch/Projects/NLModeling/tests/";
 	inline const std::string bestParamsFile = "best_params.txt";
 	inline const std::string bestWavFile = "best_output.wav";
+
+
 }
 
 template<typename Sample>
@@ -164,7 +166,9 @@ private:
 	std::vector<float> inputBuf;
 	std::vector<float> targetBuf;
 	std::vector<float> tmpl, tmpr;
+
 	NLModelProcessor<Sample> proc;
+
 	int numSamples = 0, start = 0;
 	float sampleRate = 48000.0f;
 public:
@@ -223,6 +227,11 @@ public:
 			static_cast<int>(output.size()));
 		writer.Close();
 	}
+	void FFTInterface(Sample* re, Sample* im, int numSamples, int inv)
+	{
+		NLModelingUtils::FFT<Sample>(re, im, numSamples, inv);//本地实现，可换成torch的
+	}
+
 	Sample ComputeLoss(const DDspParams<Sample>& params) override
 	{
 		const NLMDDspParamsT<Sample>& p =
@@ -241,7 +250,7 @@ public:
 			Sample difference = tg - out;
 			loss = loss + difference * difference;
 		}
-		return loss / numSamples;
+		return loss / numSamples * 100000.0;
 	}
 };
 
@@ -383,8 +392,8 @@ class NLM_CMAES_Optimizer
 {
 private:
 	static constexpr std::size_t NumThreads = 16;
-	static constexpr std::size_t NumLossComputeInstance = 500;
-	static constexpr std::size_t NumBestInstances = 300;
+	static constexpr std::size_t NumLossComputeInstance = 1000;
+	static constexpr std::size_t NumBestInstances = 200;
 	static constexpr std::size_t NumScoreboard = 10;
 	static constexpr std::size_t NumModelParams =
 		NLMLayers * (FilterStages * 2 + 1 + 5 + 3);
@@ -424,7 +433,7 @@ public:
 		cmaes.SetNumLastBestRetain(NumBestInstances);
 		cmaes.SetNumScoreboard(NumScoreboard);
 		cmaes.SetSigmaDamping(50.0);
-		cmaes.SetValueScale(-10.0f, 10.0f);
+		cmaes.SetValueScale(-1000.0f, 1000.0f);
 
 		for (int iteration = 0; iteration < numIterations; ++iteration)
 		{

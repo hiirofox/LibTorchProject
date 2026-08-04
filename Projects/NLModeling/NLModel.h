@@ -101,6 +101,10 @@ template<typename Sample>
 struct NLModelProcessor
 {
 	std::array<NLModelCellProcessor<Sample>, NLMLayers> cellprocs;
+	NLModelProcessor()
+	{
+		Init();
+	}
 	void Init()
 	{
 		for (auto& v : cellprocs) v.Init();
@@ -112,3 +116,61 @@ struct NLModelProcessor
 		return x;
 	}
 };
+
+namespace NLModelingUtils
+{
+	template <typename Sample>
+	static void FFT(Sample* re, Sample* im, int numSamples, int inv)
+	{
+		int i, j, len;
+		for (i = 1, j = 0; i < numSamples; ++i) {
+			int bit = numSamples >> 1;
+			while (j & bit) {
+				j ^= bit;
+				bit >>= 1;
+			}
+			j ^= bit;
+			if (i < j) {
+				Sample temp;
+				temp = re[i];
+				re[i] = re[j];
+				re[j] = temp;
+				temp = im[i];
+				im[i] = im[j];
+				im[j] = temp;
+			}
+		}
+		for (len = 2; len <= numSamples; len <<= 1) {
+			Sample angle = (inv ? 2.0f : -2.0f)
+				* (Sample)M_PI / (Sample)len;
+			Sample wLenRe = Math::cos(angle);
+			Sample wLenIm = Math::sinf(angle);
+			for (i = 0; i < numSamples; i += len) {
+				Sample wRe = 1.0f;
+				Sample wIm = 0.0f;
+				for (j = 0; j < len / 2; ++j) {
+					int even = i + j;
+					int odd = i + j + len / 2;
+					Sample oddRe = re[odd] * wRe - im[odd] * wIm;
+					Sample oddIm = re[odd] * wIm + im[odd] * wRe;
+					Sample evenRe = re[even];
+					Sample evenIm = im[even];
+					re[even] = evenRe + oddRe;
+					im[even] = evenIm + oddIm;
+					re[odd] = evenRe - oddRe;
+					im[odd] = evenIm - oddIm;
+					Sample nextWRe = wRe * wLenRe - wIm * wLenIm;
+					Sample nextWIm = wRe * wLenIm + wIm * wLenRe;
+					wRe = nextWRe;
+					wIm = nextWIm;
+				}
+			}
+		}
+		if (inv) {
+			for (i = 0; i < numSamples; ++i) {
+				re[i] /= (Sample)numSamples;
+				im[i] /= (Sample)numSamples;
+			}
+		}
+	}
+}

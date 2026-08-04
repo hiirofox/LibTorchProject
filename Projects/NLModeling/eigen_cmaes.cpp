@@ -137,21 +137,10 @@ void CMAES::Next() {
             "Next requires InputTrainLoss() for the current population.");
     }
 
-    const std::size_t finite_loss_count = retained_elites_.size() +
-        static_cast<std::size_t>(std::count_if(
-        train_losses_.begin(), train_losses_.end(),
-        [](const float loss) { return std::isfinite(loss); }));
-    if (finite_loss_count < num_last_best_retain_) {
-        throw std::runtime_error(
-            "Not enough finite losses to select NumLastBestRetain elite samples.");
-    }
-
     Scoreboard candidates = retained_elites_;
     candidates.reserve(retained_elites_.size() + NumInstances);
     for (std::size_t i = 0; i < NumInstances; ++i) {
-        if (std::isfinite(train_losses_[i])) {
-            candidates.emplace_back(train_losses_[i], train_params_[i]);
-        }
+        candidates.emplace_back(train_losses_[i], train_params_[i]);
     }
 
     std::partial_sort(
@@ -183,7 +172,12 @@ void CMAES::Next() {
         }
     }
 
-    retained_elites_ = candidates;
+    retained_elites_.clear();
+    for (const ScoreboardEntry& candidate : candidates) {
+        if (std::isfinite(std::get<0>(candidate))) {
+            retained_elites_.push_back(candidate);
+        }
+    }
 
     const Eigen::VectorXf y_w = selected_y * weights_;
     mean_ = old_mean + old_sigma * y_w;
