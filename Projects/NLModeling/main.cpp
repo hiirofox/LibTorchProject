@@ -1,8 +1,6 @@
 #include <torch/torch.h>
 
-#include "wavfile.h"
-#include "NLModel.h"
-#include "NLModelOpt.h"
+#include "NiceNlmDdspRefCode.h"
 
 int RunAdam()
 {
@@ -15,7 +13,7 @@ int RunAdam()
 
 	try
 	{
-		NLMOptimizer opt;
+		nice_nlm_ddsp::NlmOptimizer opt;
 		opt.Optimize(10000, choice == 0);
 	}
 	catch (const std::exception& error)

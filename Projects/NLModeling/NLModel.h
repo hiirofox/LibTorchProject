@@ -57,28 +57,28 @@ struct NLModelCellProcessor
 		if constexpr (layer >= FilterStages) return { x,x * p.gfx };
 		else
 		{
-			Sample z0 = z[layer];
-			Sample a = z0 * p.k[layer] + x;
+			auto z0 = z[layer];
+			auto a = z0 * p.k[layer] + x;
 			auto [nextz, out] = ProcessLattice<layer + 1>(a, p);
 			z[layer] = nextz;
-			Sample y = a * -p.k[layer] + z0;
+			auto y = a * -p.k[layer] + z0;
 			return { y, out + y * p.gf[layer] };
 		}
 	}
 
 	inline Sample Nonlinear(Sample x, const NLModelCellParams<Sample>& p)
 	{
-		Sample absx = Math::abs(x);
-		Sample num = x * (x * (x + p.a1) + p.a2) + p.a3;
-		Sample x2 = absx * absx;
-		Sample den = p.b1 * x2 + p.b2 * x2 * absx + 1.0;
+		auto absx = Math::abs(x);
+		auto num = x * (x * (x + p.a1) + p.a2) + p.a3;
+		auto x2 = absx * absx;
+		auto den = p.b1 * x2 + p.b2 * x2 * absx + 1.0;
 		return num / den;
 	}
 
 	inline Sample ProcessSample(Sample x, const NLModelCellParams<Sample>& p)
 	{
 		auto [nextz, out] = ProcessLattice<0>(x, p);
-		Sample nlo = Nonlinear(out * p.gnlin, p);
+		auto nlo = Nonlinear(out * p.gnlin, p);
 		return x * p.gdry + nlo * p.gnlout;
 	}
 };

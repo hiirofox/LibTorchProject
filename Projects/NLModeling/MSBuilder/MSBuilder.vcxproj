@@ -16,6 +16,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\eigen_cmaes.hpp" />
+    <ClInclude Include="..\NiceNlmDdspRefCode.h" />
     <ClInclude Include="..\NLModel.h" />
     <ClInclude Include="..\NLModelOpt.h" />
     <ClInclude Include="..\OptInterface.h" />

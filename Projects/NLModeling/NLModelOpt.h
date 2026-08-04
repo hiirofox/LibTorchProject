@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -229,14 +230,18 @@ public:
 			static_cast<int>(output.size()));
 		writer.Close();
 	}
-	void FFTInterface(std::vector<Sample>& re, std::vector<Sample>& im, int numSamples, int inv)
+	void FFTInterface(std::vector<Sample>& re, std::vector<Sample>& im, int numSamples, int inv) const
 	{
 		NLModelingUtils::FFT<Sample>(re, im, numSamples, inv);//本地实现，可换成torch的
 	}
 
-	int GetLossBlockCount() const override
+	int GetRealLossBlockCount() const
 	{
 		return (numSamples - WindowSize - BootSize) / HopSize + 1;
+	}
+	int GetLossBlockCount() const override
+	{
+		return 15;
 	}
 	Sample ComputeBlockLoss(
 		const DDspParams<Sample>& params,
@@ -246,7 +251,7 @@ public:
 			static_cast<const NLMDDspParamsT<Sample>&>(params);
 		const NLModelParams<Sample>& p2 = p.GetParamsInstance();
 
-		int startIdx = blockIndex * HopSize + BootSize;
+		int startIdx = (float)blockIndex / GetLossBlockCount() * GetRealLossBlockCount() * HopSize + BootSize;
 
 		NLModelProcessor<Sample> proc{};//以HopSize来断图，实现并行化
 		std::vector<Sample>yre, yim;
@@ -368,10 +373,12 @@ public:
 	{
 		this->numIterations = numIterations;
 
-		torch::set_num_threads(16);
+		// Block-level parallelism is the useful level for this scalar-tensor
+		// workload.  Prevent each tiny ATen operation from creating another
+		// nested team of worker threads.
+		torch::set_num_threads(1);
 
 		ddsp.Init();
-		//ddsp.SetTrainingWindow(1024, 1000);
 		if (continueTraining)
 		{
 			ContinueTrain();
@@ -383,6 +390,7 @@ public:
 		}
 		params.ParamsToOptSpace(optvec);
 
+		adamParams.clear();
 		adamParams.reserve(optvec.size());
 		for (auto& value : optvec)
 		{
@@ -396,13 +404,94 @@ public:
 			adamParams,
 			torch::optim::AdamOptions(0.005));
 
+		const int numLossBlocks = ddsp.GetLossBlockCount();
+		if (numLossBlocks <= 0)
+			throw std::runtime_error("No complete loss blocks are available");
+
+		const unsigned int hardwareThreads =
+			std::thread::hardware_concurrency();
+		const int numWorkers = std::min(
+			numLossBlocks,
+			static_cast<int>(hardwareThreads == 0 ? 1 : hardwareThreads));
+
+		std::cout
+			<< "loss blocks = " << numLossBlocks
+			<< ", worker threads = " << numWorkers
+			<< std::endl;
+
 		for (int iteration = 0; iteration < numIterations; ++iteration)
 		{
 			optimizer.zero_grad();
-			params.OptSpaceToParams(optvec);
 
-			TensorFloat loss = ddsp.ComputeLoss(params);
-			const float lossValue = loss.Value();
+			std::atomic<int> nextBlock{ 0 };
+			std::atomic<bool> cancelWorkers{ false };
+			std::vector<float> blockLossValues(
+				static_cast<std::size_t>(numLossBlocks),
+				0.0f);
+			std::vector<std::exception_ptr> workerErrors(
+				static_cast<std::size_t>(numWorkers));
+			std::vector<std::thread> workers;
+			workers.reserve(static_cast<std::size_t>(numWorkers));
+
+			for (int workerIndex = 0;
+				workerIndex < numWorkers;
+				++workerIndex)
+			{
+				workers.emplace_back([&, workerIndex]()
+					{
+						torch::AutoGradMode enableGrad(true);
+						NLMDDspParams localParams;
+
+						try
+						{
+							while (!cancelWorkers.load(
+								std::memory_order_relaxed))
+							{
+								const int blockIndex = nextBlock.fetch_add(
+									1,
+									std::memory_order_relaxed);
+								if (blockIndex >= numLossBlocks)
+									break;
+
+								// Each block gets its own differentiable parameter
+								// transform graph.  Only the Adam leaf tensors in
+								// optvec are shared between workers.
+								localParams.OptSpaceToParams(optvec);
+								TensorFloat blockLoss =
+									ddsp.ComputeBlockLoss(
+										localParams,
+										blockIndex)
+									/ static_cast<float>(numLossBlocks);
+
+								blockLossValues[blockIndex] =
+									blockLoss.Value();
+								blockLoss.backward();
+							}
+						}
+						catch (...)
+						{
+							workerErrors[workerIndex] =
+								std::current_exception();
+							cancelWorkers.store(
+								true,
+								std::memory_order_relaxed);
+						}
+					});
+			}
+
+			for (auto& worker : workers)
+				worker.join();
+
+			for (const auto& error : workerErrors)
+			{
+				if (error)
+					std::rethrow_exception(error);
+			}
+
+			float lossValue = 0.0f;
+			for (const float blockLossValue : blockLossValues)
+				lossValue += blockLossValue;
+
 			std::cout
 				<< "iteration " << iteration + 1
 				<< ", loss = " << lossValue
@@ -411,10 +500,13 @@ public:
 			if (lossValue < bestLoss)
 			{
 				bestLoss = lossValue;
-				SaveWavAndParams(params, bestLoss);
+				{
+					torch::NoGradGuard noGrad;
+					params.OptSpaceToParams(optvec);
+					SaveWavAndParams(params, bestLoss);
+				}
 			}
 
-			loss.backward();
 			optimizer.step();
 		}
 	}
