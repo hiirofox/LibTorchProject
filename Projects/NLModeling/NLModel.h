@@ -120,10 +120,9 @@ struct NLModelProcessor
 namespace NLModelingUtils
 {
 	template <typename Sample>
-	static void FFT(Sample* re, Sample* im, int numSamples, int inv)
+	static void FFT(std::vector<Sample>& re, std::vector<Sample>& im, int numSamples, int inv)
 	{
-		int i, j, len;
-		for (i = 1, j = 0; i < numSamples; ++i) {
+		for (int i = 1, j = 0; i < numSamples; ++i) {
 			int bit = numSamples >> 1;
 			while (j & bit) {
 				j ^= bit;
@@ -140,15 +139,15 @@ namespace NLModelingUtils
 				im[j] = temp;
 			}
 		}
-		for (len = 2; len <= numSamples; len <<= 1) {
+		for (int len = 2; len <= numSamples; len <<= 1) {
 			Sample angle = (inv ? 2.0f : -2.0f)
 				* (Sample)M_PI / (Sample)len;
 			Sample wLenRe = Math::cos(angle);
-			Sample wLenIm = Math::sinf(angle);
-			for (i = 0; i < numSamples; i += len) {
+			Sample wLenIm = Math::sin(angle);
+			for (int i = 0; i < numSamples; i += len) {
 				Sample wRe = 1.0f;
 				Sample wIm = 0.0f;
-				for (j = 0; j < len / 2; ++j) {
+				for (int j = 0; j < len / 2; ++j) {
 					int even = i + j;
 					int odd = i + j + len / 2;
 					Sample oddRe = re[odd] * wRe - im[odd] * wIm;
@@ -167,7 +166,7 @@ namespace NLModelingUtils
 			}
 		}
 		if (inv) {
-			for (i = 0; i < numSamples; ++i) {
+			for (int i = 0; i < numSamples; ++i) {
 				re[i] /= (Sample)numSamples;
 				im[i] /= (Sample)numSamples;
 			}

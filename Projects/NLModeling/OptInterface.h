@@ -21,5 +21,8 @@ private:
 public:
 	virtual void Init() = 0;
 	virtual void Reset() = 0;
-	virtual Sample ComputeLoss(const DDspParams<Sample>& params) = 0;
+	//废案，完整图计算容易爆内存，也不能发挥cpu
+	//virtual Sample ComputeLoss(const DDspParams<Sample>& params) = 0;
+	virtual int GetLossBlockCount() const = 0;
+	virtual Sample ComputeBlockLoss(const DDspParams<Sample>& params, int blockIndex) const = 0;
 };
