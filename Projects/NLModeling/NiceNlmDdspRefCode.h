@@ -89,10 +89,11 @@ namespace nice_nlm_ddsp
 
 	struct TrainOptions
 	{
-		double learningRate = 0.002;
+		double learningRate = 0.0007;
 		int learningRateUpdateInterval = 10;
-		double targetBestRate = 0.25;//往n次有n*targetBestRate个最优出现 这个频率调节学习率
+		double targetBestRate = 0.25;
 		double learningRateChangeRate = 0.1;
+		int basinRollbackPatience = 50;
 		std::string dataDirectory =
 			"D:/Projects/c++/TestLibTorch/Projects/NLModeling/tests/";
 	};
@@ -451,7 +452,8 @@ namespace nice_nlm_ddsp
 				options_.targetBestRate < 0.0 ||
 				options_.targetBestRate > 1.0 ||
 				options_.learningRateChangeRate <= 0.0 ||
-				options_.learningRateChangeRate >= 1.0)
+				options_.learningRateChangeRate >= 1.0 ||
+				options_.basinRollbackPatience <= 0)
 			{
 				throw std::invalid_argument("Invalid training configuration");
 			}
@@ -476,6 +478,7 @@ namespace nice_nlm_ddsp
 			else
 				optParams = PackedParameters::MakeInitialOptTensor();
 			optParams.set_requires_grad(true);
+			torch::Tensor bestOptParams = optParams.detach().clone();
 
 			std::vector<torch::Tensor> adamParams{ optParams };
 			torch::optim::Adam optimizer(
@@ -483,7 +486,9 @@ namespace nice_nlm_ddsp
 				torch::optim::AdamOptions(options_.learningRate));
 			double currentLearningRate = options_.learningRate;
 			int bestUpdatesInInterval = 0;
+			int stepsSinceBest = 0;
 
+			std::cout << std::fixed << std::setprecision(5);
 			std::cout
 				<< "full-batch tensor training: blocks="
 				<< dataset_.GetBlockCount()
@@ -492,6 +497,8 @@ namespace nice_nlm_ddsp
 				<< ", lr interval="
 				<< options_.learningRateUpdateInterval
 				<< ", target best rate=" << options_.targetBestRate
+				<< ", rollback patience="
+				<< options_.basinRollbackPatience
 				<< std::endl;
 
 			for (int iteration = 1;
@@ -520,7 +527,16 @@ namespace nice_nlm_ddsp
 				{
 					bestLoss = lossValue;
 					++bestUpdatesInInterval;
+					stepsSinceBest = 0;
+					{
+						torch::NoGradGuard noGrad;
+						bestOptParams.copy_(optParams);
+					}
 					SaveCheckpoint(optParams, bestLoss);
+				}
+				else
+				{
+					++stepsSinceBest;
 				}
 
 				optimizer.step();
@@ -562,6 +578,23 @@ namespace nice_nlm_ddsp
 						<< " -> " << currentLearningRate
 						<< std::endl;
 					bestUpdatesInInterval = 0;
+				}
+
+				if (stepsSinceBest >= options_.basinRollbackPatience)
+				{
+					{
+						torch::NoGradGuard noGrad;
+						optParams.copy_(bestOptParams);
+					}
+					optimizer.state().clear();
+					optimizer.zero_grad();
+					stepsSinceBest = 0;
+					bestUpdatesInInterval = 0;
+					std::cout
+						<< "rollback to best basin, best loss = "
+						<< bestLoss
+						<< ", lr = " << currentLearningRate
+						<< std::endl;
 				}
 			}
 		}
